@@ -1,0 +1,34 @@
+AUDITORIA TÉCNICA — extension---Universal-Downloader
+Data: 14/11/2026 (America/Sao_Paulo)
+Repositório: https://github.com/daniloliveira89/extension---Universal-Downloader
+Branch examinada: main
+Commit examinado: b4c15606721ec941a7761240fb9c375e735684d3
+Escopo: revisão dos fluxos principais. Somente AUDITORIA.txt é acrescentado; nenhuma melhoria foi aplicada ao projeto.
+Método e limites: Revisão dos 12 arquivos de texto, incluindo fila, Worker, parsers e montagem de HLS. Não há suíte ou workflow de testes na árvore examinada. Nenhum download, requisição a serviço de áudio ou escrita na pasta Downloads foi executado.
+Prioridades: P1 = alta; P2 = média; P3 = baixa. Ordem sugerida de aplicação:
+
+1. [P2] Não reiniciar um download que apenas excedeu o prazo de observação
+Evidência: app.js:484-506,548-587
+Constatação e impacto: waitDownload rejeita após 20 minutos, mas não cancela nem verifica se o download continua ativo. downloadOne captura essa falha e inicia outra tentativa com conflictAction=uniquify. Um arquivo lento pode continuar baixando e gerar cópias paralelas/sufixadas em cada retry.
+Melhoria sugerida: Distinguir falha confirmada de download ainda ativo. Depois do prazo, consultar/reconciliar o ID antes de repetir; permitir continuar aguardando ou cancelar explicitamente e confirmar o cancelamento.
+Como validar depois: Simular um download ainda in_progress no vencimento do prazo: não nasce um segundo download. Só uma interrupção confirmada habilita retry automático.
+
+2. [P2] Limitar memória e duração na montagem de áudio HLS
+Evidência: soundcloud-api.js:298-364; app.js:610-624
+Constatação e impacto: A implementação mantém todos os segmentos de uma faixa em ArrayBuffers e depois cria um Blob. Até quatro faixas podem ser processadas em paralelo, multiplicando o consumo, sem limite de bytes ou duração. fetchWithRetry também não define um prazo por requisição.
+Melhoria sugerida: Estabelecer limites de tamanho/segmentos e orçamento de memória total; combinar timeout e cancelamento em cada fetch. Preferir gravação incremental quando disponível ou reduzir concorrência conforme o volume.
+Como validar depois: Uma playlist longa ultrapassando o orçamento é recusada ou processada com memória limitada; requisição travada e cancelamento encerram todos os workers relevantes.
+
+3. [P2] Rejeitar variantes HLS que o montador não suporta
+Evidência: soundcloud-api.js:311-325,360-364
+Constatação e impacto: O parser pega linhas não comentadas como segmentos e só reconhece EXT-X-MAP. Não valida playlist mestre, criptografia ou intervalos BYTERANGE antes de concatenar os bytes. Um manifesto fora do subconjunto esperado pode gerar arquivo inválido em vez de mensagem de incompatibilidade.
+Melhoria sugerida: Validar explicitamente o subconjunto de HLS aceito. Selecionar uma playlist de mídia permitida quando apropriado e recusar criptografia ou BYTERANGE sem implementação correspondente; não tratar playlist de variante como áudio.
+Como validar depois: Fixtures com master playlist, EXT-X-KEY e EXT-X-BYTERANGE são tratados ou recusados claramente, sem produzir um arquivo falsamente concluído.
+
+4. [P2] Adicionar testes dos estados de download e dos nomes
+Evidência: background.js:33-82; naming.js; generic.js; khinsider.js; árvore do repositório
+Constatação e impacto: Os fluxos de nomes, conflito, retry e destino envolvem várias APIs e não possuem testes versionados. Esses caminhos podem produzir arquivos duplicados ou resultados incorretos sem um sinal prévio na entrega.
+Melhoria sugerida: Criar testes de parsers, nomes reservados, extensões, links com query, destino real diferente do solicitado, resposta perdida e reinício do Worker. Acrescentar CI de sintaxe e recursos e integração com downloads pequenos controlados.
+Como validar depois: Uma alteração que repete download ativo, troca o destino ou aceita manifesto não suportado interrompe a validação.
+
+As referências pertencem ao commit examinado. Os testes sugeridos ainda não foram implementados. Esta revisão não atesta ausência de outros problemas ou compatibilidade com serviços reais.
