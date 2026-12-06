@@ -8,11 +8,60 @@
 
   function isSoundCloudUrl(raw) {
     try {
-      const host = new URL(raw).hostname.toLowerCase();
+      const parsed = new URL(raw);
+      if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return false;
+      const host = parsed.hostname.toLowerCase();
       return host === 'soundcloud.com' || host.endsWith('.soundcloud.com');
     } catch {
       return false;
     }
+  }
+
+  function isAllowedSoundCloudMediaUrl(raw) {
+    try {
+      const parsed = new URL(raw);
+      if (parsed.protocol !== 'https:') return false;
+      const host = parsed.hostname.toLowerCase();
+      return host === 'soundcloud.com' || host.endsWith('.soundcloud.com') ||
+        host === 'sndcdn.com' || host.endsWith('.sndcdn.com') ||
+        host === 'soundcloud.cloud' || host.endsWith('.soundcloud.cloud');
+    } catch {
+      return false;
+    }
+  }
+
+  function assertAllowedMediaUrl(raw, context = 'mídia') {
+    if (!isAllowedSoundCloudMediaUrl(raw)) {
+      throw new Error(`Endereço de ${context} fora dos domínios permitidos do SoundCloud.`);
+    }
+    return raw;
+  }
+
+  function createStopController(isStopRequested) {
+    const controller = new AbortController();
+    let timer = null;
+    if (typeof isStopRequested === 'function') {
+      if (isStopRequested()) {
+        controller.abort();
+      } else {
+        timer = setInterval(() => {
+          if (isStopRequested()) {
+            controller.abort();
+            clearInterval(timer);
+            timer = null;
+          }
+        }, 120);
+      }
+    }
+    return {
+      signal: controller.signal,
+      cleanup() {
+        if (timer != null) {
+          clearInterval(timer);
+          timer = null;
+        }
+      }
+    };
   }
 
   function projectTrack(value) {
@@ -138,24 +187,39 @@
     }
   }
 
-  async function apiRequest(pathOrUrl, clientId) {
-    const url = new URL(pathOrUrl.startsWith('http') ? pathOrUrl : `${API_BASE}${pathOrUrl}`);
-    if (!url.searchParams.has('client_id')) url.searchParams.set('client_id', clientId || FALLBACK_CLIENT_ID);
-    const response = await fetch(url.href, {
-      method: 'GET',
-      credentials: 'omit',
-      cache: 'no-store',
-      headers: { Accept: 'application/json' }
-    });
-    if (!response.ok) {
-      let detail = '';
-      try {
-        const body = await response.json();
-        detail = body?.error?.message || body?.message || '';
-      } catch {}
-      throw new Error(`SoundCloud API respondeu HTTP ${response.status}${detail ? `: ${detail}` : ''}.`);
+  async function apiRequest(pathOrUrl, clientId, isStopRequested) {
+    if (typeof isStopRequested === 'function' && isStopRequested()) {
+      throw new Error('Download cancelado.');
     }
-    return response.json();
+    const url = new URL(pathOrUrl.startsWith('http') ? pathOrUrl : `${API_BASE}${pathOrUrl}`);
+    assertAllowedMediaUrl(url.href, 'API');
+    if (!url.searchParams.has('client_id')) url.searchParams.set('client_id', clientId || FALLBACK_CLIENT_ID);
+    const stopCtrl = createStopController(isStopRequested);
+    try {
+      const response = await fetch(url.href, {
+        method: 'GET',
+        credentials: 'omit',
+        cache: 'no-store',
+        headers: { Accept: 'application/json' },
+        signal: stopCtrl.signal
+      });
+      if (!response.ok) {
+        let detail = '';
+        try {
+          const body = await response.json();
+          detail = body?.error?.message || body?.message || '';
+        } catch {}
+        throw new Error(`SoundCloud API respondeu HTTP ${response.status}${detail ? `: ${detail}` : ''}.`);
+      }
+      return response.json();
+    } catch (err) {
+      if (err?.name === 'AbortError' || (typeof isStopRequested === 'function' && isStopRequested())) {
+        throw new Error('Download cancelado.');
+      }
+      throw err;
+    } finally {
+      stopCtrl.cleanup();
+    }
   }
 
   function asTracks(data) {
@@ -295,29 +359,40 @@
     };
   }
 
-  async function fetchWithRetry(url, retries = 3) {
+  async function fetchWithRetry(url, retries = 3, isStopRequested = null) {
+    assertAllowedMediaUrl(url, 'fluxo de áudio');
     for (let i = 1; i <= retries; i++) {
+      if (typeof isStopRequested === 'function' && isStopRequested()) {
+        throw new Error('Download cancelado.');
+      }
+      const stopCtrl = createStopController(isStopRequested);
       try {
-        const res = await fetch(url, { cache: 'no-store' });
+        const res = await fetch(url, { cache: 'no-store', signal: stopCtrl.signal });
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         return res;
       } catch (err) {
+        if (err?.name === 'AbortError' || (typeof isStopRequested === 'function' && isStopRequested())) {
+          throw new Error('Download cancelado.');
+        }
         if (i === retries) throw err;
         await new Promise(r => setTimeout(r, 450 * i));
+      } finally {
+        stopCtrl.cleanup();
       }
     }
   }
 
   async function downloadHlsStream(m3u8Url, onProgress, isStopRequested) {
-    const res = await fetchWithRetry(m3u8Url, 3);
+    assertAllowedMediaUrl(m3u8Url, 'playlist HLS');
+    const res = await fetchWithRetry(m3u8Url, 3, isStopRequested);
     const m3u8Text = await res.text();
 
     const initMatch = m3u8Text.match(/#EXT-X-MAP:URI="([^"]+)"/);
-    const initUrl = initMatch ? new URL(initMatch[1], m3u8Url).href : null;
+    const initUrl = initMatch ? assertAllowedMediaUrl(new URL(initMatch[1], m3u8Url).href, 'segmento inicial HLS') : null;
     const segmentUrls = m3u8Text.split('\n')
       .map(l => l.trim())
       .filter(l => l && !l.startsWith('#'))
-      .map(l => new URL(l, m3u8Url).href);
+      .map(l => assertAllowedMediaUrl(new URL(l, m3u8Url).href, 'segmento HLS'));
 
     if (!segmentUrls.length && !initUrl) {
       throw new Error('Nenhum segmento de áudio encontrado no fluxo HLS.');
@@ -330,7 +405,7 @@
     let initBuffer = null;
     if (initUrl) {
       if (isStopRequested && isStopRequested()) throw new Error('Download cancelado.');
-      const r = await fetchWithRetry(initUrl, 3);
+      const r = await fetchWithRetry(initUrl, 3, isStopRequested);
       initBuffer = await r.arrayBuffer();
     }
 
@@ -345,7 +420,7 @@
         if (isStopRequested && isStopRequested()) throw new Error('Download cancelado.');
         const idx = cursor++;
         const url = segmentUrls[idx];
-        const segRes = await fetchWithRetry(url, 3);
+        const segRes = await fetchWithRetry(url, 3, isStopRequested);
         segmentBuffers[idx] = await segRes.arrayBuffer();
         completed++;
         if (typeof onProgress === 'function') {
@@ -365,25 +440,41 @@
   }
 
   async function resolveAudio(track, preferredFormat, onProgress, isStopRequested) {
+    if (typeof isStopRequested === 'function' && isStopRequested()) {
+      throw new Error('Download cancelado.');
+    }
     const clientId = track.clientId || FALLBACK_CLIENT_ID;
 
     // 1. Se houver URL de download oficial disponibilizada pelo artista
     if (track.download_url) {
       try {
         const dlUrl = new URL(track.download_url.startsWith('http') ? track.download_url : `${API_BASE}/tracks/${encodeURIComponent(track.id)}/download`);
-        dlUrl.searchParams.set('client_id', clientId);
-        if (track.track_authorization) dlUrl.searchParams.set('track_authorization', track.track_authorization);
-        const res = await fetch(dlUrl.href, { cache: 'no-store' });
-        if (res.ok) {
-          const ct = res.headers.get('content-type') || '';
-          if (ct.includes('json')) {
-            const json = await res.json();
-            if (json.redirectUri) return { url: json.redirectUri, ext: 'mp3' };
-          } else {
-            return { url: dlUrl.href, ext: 'mp3' };
+        if (isAllowedSoundCloudMediaUrl(dlUrl.href)) {
+          dlUrl.searchParams.set('client_id', clientId);
+          if (track.track_authorization) dlUrl.searchParams.set('track_authorization', track.track_authorization);
+          const stopCtrl = createStopController(isStopRequested);
+          let res;
+          try {
+            res = await fetch(dlUrl.href, { cache: 'no-store', signal: stopCtrl.signal });
+          } finally {
+            stopCtrl.cleanup();
+          }
+          if (res.ok) {
+            const ct = res.headers.get('content-type') || '';
+            if (ct.includes('json')) {
+              const json = await res.json();
+              if (json.redirectUri && isAllowedSoundCloudMediaUrl(json.redirectUri)) {
+                return { url: json.redirectUri, ext: 'mp3' };
+              }
+            } else {
+              return { url: dlUrl.href, ext: 'mp3' };
+            }
           }
         }
-      } catch {
+      } catch (err) {
+        if (err?.name === 'AbortError' || (typeof isStopRequested === 'function' && isStopRequested())) {
+          throw new Error('Download cancelado.');
+        }
         // Prossegue para resolução via streams
       }
     }
@@ -392,13 +483,14 @@
     let transcodings = track.media?.transcodings || [];
     if (!transcodings.length && track.id) {
       try {
-        const full = await apiRequest(`/tracks/${encodeURIComponent(track.id)}`, clientId);
+        const full = await apiRequest(`/tracks/${encodeURIComponent(track.id)}`, clientId, isStopRequested);
         if (full?.media?.transcodings) {
           transcodings = full.media.transcodings;
           track.media = full.media;
           if (full.track_authorization) track.track_authorization = full.track_authorization;
         }
       } catch (err) {
+        if (typeof isStopRequested === 'function' && isStopRequested()) throw err;
         console.warn('Erro ao obter transcodings:', err);
       }
     }
@@ -427,16 +519,18 @@
     }
 
     const streamApiUrl = new URL(chosen.url);
+    assertAllowedMediaUrl(streamApiUrl.href, 'stream');
     streamApiUrl.searchParams.set('client_id', clientId);
     if (track.track_authorization) {
       streamApiUrl.searchParams.set('track_authorization', track.track_authorization);
     }
 
-    const streamInfo = await apiRequest(streamApiUrl.href, clientId);
+    const streamInfo = await apiRequest(streamApiUrl.href, clientId, isStopRequested);
     const mediaUrl = streamInfo?.url;
     if (!mediaUrl) {
       throw new Error('O SoundCloud não retornou o endereço de áudio da faixa.');
     }
+    assertAllowedMediaUrl(mediaUrl, 'áudio');
 
     // Se for stream progressivo direto (ex: MP3)
     if (chosen.format?.protocol === 'progressive') {
@@ -454,6 +548,7 @@
 
   globalThis.SoundCloudApi = {
     isSoundCloudUrl,
+    isAllowedSoundCloudMediaUrl,
     loadPlaylist,
     resolveAudio,
     downloadHlsStream

@@ -27,3 +27,21 @@ footer .help-tip .tip-text{top:auto;bottom:calc(100% + 10px)}
 .selection { align-items:center; flex-wrap:wrap; gap:13px; }
 .list-panel .heading-with-help .tip-text { left:0; }
 @media(max-width:550px) { .selection{gap:10px;} }
+
+/* Doações / Apoiar */
+.masthead { flex-wrap:wrap; }
+.masthead .branding { flex:1; min-width:220px; }
+.donate-toggle { margin-left:auto; min-height:38px; padding:8px 14px; }
+.donate-panel[hidden] { display:none; }
+.donate-intro { margin:-6px 0 14px; font-size:12px; color:#9eb0c7; line-height:1.5; }
+.donate-links { display:flex; flex-wrap:wrap; gap:10px; margin-bottom:14px; }
+.donate-link { display:inline-flex; align-items:center; justify-content:center; padding:9px 15px; border-radius:9px; border:1px solid #394a60; background:#253247; color:#eaf1ff; text-decoration:none; font-size:12px; font-weight:700; transition:background .15s ease, border-color .15s ease; }
+.donate-link:hover { background:#30425b; border-color:#7fb3ff; }
+.donate-copy-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px; }
+.donate-copy-item { display:flex; align-items:center; justify-content:space-between; gap:10px; background:#0e1727; border:1px solid #2b3b52; border-radius:10px; padding:10px 12px; min-width:0; }
+.donate-copy-meta { min-width:0; flex:1; }
+.donate-copy-label { display:block; font-size:11px; font-weight:750; color:#7fb3ff; margin-bottom:2px; }
+.donate-copy-value { display:block; font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace; font-size:11px; color:#cbd8ea; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.donate-copy-btn { flex-shrink:0; min-height:32px; padding:6px 11px; font-size:11px; }
+.donate-copy-btn.copied { background:#143b34; border-color:#246758; color:#61e9be; }
+@media(max-width:650px) { .donate-copy-grid { grid-template-columns:1fr; } .donate-toggle { margin-left:0; } }

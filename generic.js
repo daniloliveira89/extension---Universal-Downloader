@@ -12,9 +12,15 @@
     'audio/opus': 'opus', 'audio/aiff': 'aiff'
   };
 
-  const sanitize = (text, fallback = 'audio') => String(text || '')
-    .replace(/[<>:"/\\|?*\x00-\x1f\x7f]/g, '_')
-    .replace(/\s+/g, ' ').trim().replace(/[. ]+$/g, '').slice(0, 145) || fallback;
+  const WIN_RESERVED_RE = /^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)/i;
+  const sanitize = (text, fallback = 'audio') => {
+    let clean = String(text || '')
+      .replace(/[<>:"/\\|?*\x00-\x1f\x7f]/g, '_')
+      .replace(/\s+/g, ' ').trim().replace(/[. ]+$/g, '').slice(0, 145);
+    if (!clean || clean === '.' || clean === '..') return fallback;
+    if (WIN_RESERVED_RE.test(clean)) clean = `_${clean}`;
+    return clean;
+  };
 
   function urlInfo(raw, base, hint = '') {
     if (!raw || /^\s*(?:blob:|data:|javascript:|file:)/i.test(raw)) return null;

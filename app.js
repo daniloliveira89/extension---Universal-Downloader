@@ -4,12 +4,19 @@ const UI = Object.fromEntries([
   'urlForm', 'pageUrl', 'load', 'mode', 'pageInfo', 'pageTitle', 'openPage',
   'foundCount', 'sourceDescription', 'status', 'statusDot', 'format', 'folder',
   'useFolder', 'parallel', 'destinationTitle', 'counter', 'percent', 'progress', 'start',
-  'stop', 'refresh', 'showFile', 'selectAll', 'selectNone', 'selectInvert', 'tracks', 'listCount'
+  'stop', 'refresh', 'showFile', 'selectAll', 'selectNone', 'selectInvert', 'tracks', 'listCount',
+  'toggleDonate', 'donatePanel'
 ].map(id => [id, document.getElementById(id)]));
 
 const params = new URLSearchParams(location.search);
 let sourceTabId = /^\d+$/.test(params.get('tab') || '') ? Number(params.get('tab')) : null;
 const sourceTabUrl = (params.get('page') || '').split('#')[0];
+let normalizedSourceTabUrl = '';
+try {
+  if (sourceTabUrl) normalizedSourceTabUrl = safeUrl(sourceTabUrl);
+} catch {
+  normalizedSourceTabUrl = '';
+}
 let currentUrl = '';
 let currentMode = '';
 let currentData = null;
@@ -247,7 +254,30 @@ UI.tracks.addEventListener('click', event => {
   }
   const row = event.target.closest('li[data-visible-index]');
   if (!row || !UI.tracks.contains(row)) return;
+  if (event.target.matches('.song-check')) {
+    if (event.shiftKey) {
+      event.preventDefault();
+      clickSelection(Number(row.dataset.visibleIndex), true);
+    }
+    return;
+  }
   clickSelection(Number(row.dataset.visibleIndex), event.shiftKey);
+});
+UI.tracks.addEventListener('change', event => {
+  if (!event.target.matches('.song-check')) return;
+  if (running || loading) {
+    syncSelectionUI();
+    return;
+  }
+  const row = event.target.closest('li[data-visible-index]');
+  if (!row || !UI.tracks.contains(row)) return;
+  const files = visible();
+  const track = files[Number(row.dataset.visibleIndex)];
+  if (!track) return;
+  track.selected = event.target.checked;
+  selectionAnchor = track;
+  selectionAnchorValue = track.selected;
+  syncSelectionUI();
 });
 UI.tracks.addEventListener('pointerdown', event => {
   if (running || loading || event.pointerType !== 'mouse' || event.button !== 0 || event.shiftKey) return;
@@ -460,13 +490,14 @@ function loadTypedUrl(raw) {
   if (running || loading) return;
   let url;
   try { url = safeUrl(raw); } catch (err) { setStatus(err.message, 'error'); return; }
+  const sameSourceTab = sourceTabId != null && !!normalizedSourceTabUrl && url === normalizedSourceTabUrl;
   const album = khAlbum(url);
   if (album) { loadKh(album); return; }
   if (SoundCloudApi.isSoundCloudUrl(url)) {
-    loadSoundCloud(url, sourceTabId);
+    loadSoundCloud(url, sameSourceTab ? sourceTabId : null);
     return;
   }
-  if (sourceTabId != null && sourceTabUrl && url === safeUrl(sourceTabUrl)) { scanActiveTab(sourceTabId, url); return; }
+  if (sameSourceTab) { scanActiveTab(sourceTabId, url); return; }
   const originPattern = `${new URL(url).origin}/*`;
   chrome.permissions.request({ origins: [originPattern] })
     .then(granted => {
@@ -638,13 +669,14 @@ async function startDownloads() {
 }
 async function reanalyze() {
   if (running || loading || !currentUrl) return;
+  const sameSourceTab = sourceTabId != null && !!normalizedSourceTabUrl && currentUrl === normalizedSourceTabUrl;
   const album = khAlbum(currentUrl);
   if (album) { await loadKh(album); return; }
   if (SoundCloudApi.isSoundCloudUrl(currentUrl)) {
-    await loadSoundCloud(currentUrl, sourceTabId);
+    await loadSoundCloud(currentUrl, sameSourceTab ? sourceTabId : null);
     return;
   }
-  if (sourceTabId != null && currentUrl === sourceTabUrl) {
+  if (sameSourceTab) {
     await scanActiveTab(sourceTabId, currentUrl);
     return;
   }
@@ -682,19 +714,71 @@ UI.selectInvert.addEventListener('click', () => {
 });
 chrome.runtime.onMessage.addListener((message, sender) => {
   if (message?.type !== 'UNIVERSAL_AUDIO_UPDATE' || sender.tab?.id !== sourceTabId ||
-      running || loading || currentMode !== 'generic' || currentUrl !== sourceTabUrl) return;
+      running || loading || currentMode !== 'generic' || !normalizedSourceTabUrl || currentUrl !== normalizedSourceTabUrl) return;
   if (!message.payload || !Array.isArray(message.payload.tracks)) return;
   const before = tracks.length;
   mergeGeneric(message.payload, currentUrl);
   if (tracks.length > before) setStatus(`Mais ${tracks.length - before} arquivos detectados automaticamente. Total: ${tracks.length}.`, 'ok');
 });
 
+async function copyDonationText(text) {
+  if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {
+      // Fallback abaixo
+    }
+  }
+  const textarea = document.createElement('textarea');
+  textarea.value = text;
+  textarea.setAttribute('readonly', '');
+  textarea.style.position = 'fixed';
+  textarea.style.opacity = '0';
+  document.body.appendChild(textarea);
+  textarea.select();
+  let ok = false;
+  try {
+    ok = document.execCommand('copy');
+  } catch {
+    ok = false;
+  } finally {
+    textarea.remove();
+  }
+  return ok;
+}
+
+if (UI.toggleDonate && UI.donatePanel) {
+  UI.toggleDonate.addEventListener('click', () => {
+    const willShow = UI.donatePanel.hidden;
+    UI.donatePanel.hidden = !willShow;
+    UI.toggleDonate.setAttribute('aria-expanded', String(willShow));
+  });
+}
+
+document.querySelectorAll('.donate-copy-btn[data-copy]').forEach(btn => {
+  let resetTimer = null;
+  btn.addEventListener('click', async () => {
+    const value = btn.getAttribute('data-copy');
+    if (!value) return;
+    const copied = await copyDonationText(value);
+    if (!copied) return;
+    btn.textContent = 'Copiado!';
+    btn.classList.add('copied');
+    if (resetTimer) clearTimeout(resetTimer);
+    resetTimer = setTimeout(() => {
+      btn.textContent = 'Copiar';
+      btn.classList.remove('copied');
+    }, 1800);
+  });
+});
+
 resetPage();
 if (sourceTabUrl) {
-  UI.pageUrl.value = sourceTabUrl;
-  const album = khAlbum(sourceTabUrl);
+  UI.pageUrl.value = normalizedSourceTabUrl || sourceTabUrl;
+  const album = khAlbum(normalizedSourceTabUrl || sourceTabUrl);
   if (album) loadKh(album);
-  else if (SoundCloudApi.isSoundCloudUrl(sourceTabUrl)) loadSoundCloud(sourceTabUrl, sourceTabId);
-  else if (sourceTabId != null && /^https?:\/\//i.test(sourceTabUrl)) scanActiveTab(sourceTabId, safeUrl(sourceTabUrl));
+  else if (SoundCloudApi.isSoundCloudUrl(normalizedSourceTabUrl || sourceTabUrl)) loadSoundCloud(normalizedSourceTabUrl || sourceTabUrl, sourceTabId);
+  else if (sourceTabId != null && normalizedSourceTabUrl) scanActiveTab(sourceTabId, normalizedSourceTabUrl);
   else setStatus('O Chrome não permite analisar esta página. Abra um site HTTP(S).', 'warn');
 }
